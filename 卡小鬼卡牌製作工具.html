@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>卡牌遊戲製作大師</title>
+<meta name="claude:search" content="卡小鬼卡牌製作工具（Cadogaki Card Maker）：設計卡牌模板、製作卡片、檢索卡庫、組卡組並輸出含出血與卡背的列印 PDF。">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC&family=Noto+Serif+TC&family=LXGW+WenKai+TC&family=Chocolate+Classical+Sans&family=Cactus+Classical+Serif&display=swap">
+<style>
+:root{--bg:#e6ebe8;--card:#fff;--ink:#14231d;--line:#b7c6be;--acc:#0f6b4f;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#101a16;--card:#19261f;--ink:#e3eee8;--line:#365043;--acc:#4fc79c;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#101a16;--card:#19261f;--ink:#e3eee8;--line:#365043;--acc:#4fc79c;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 "Noto Sans TC",system-ui,sans-serif;padding:12px}
+h1{margin:0 0 8px;font:700 24px "Noto Serif TC",serif}
+button,input,select,textarea,.file{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:4px;padding:3px 9px}
+button,.file{cursor:pointer;display:inline-block}
+.on{background:var(--acc);color:var(--bg)}
+.file input{display:none}
+input[type=number]{width:64px}
+nav,.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
+.cols{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start}
+.box{background:var(--card);border:1px solid var(--line);padding:10px;flex:1 1 300px;min-width:0}
+canvas{max-width:100%;border:1px solid var(--line);background:#fff;touch-action:none}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.grid canvas{width:100%;height:auto;box-sizing:border-box}
+#msg{position:fixed;bottom:12px;left:12px;background:var(--ink);color:var(--bg);padding:6px 12px}
+#msg:empty{display:none}
+</style>
+</head>
+<body>
+<h1>卡小鬼卡牌製作工具 <small style="display:inline-block;font-size:14px;font-weight:400;letter-spacing:.1em">Cadogaki Card Maker</small></h1>
+<nav id="nav"></nav>
+<main id="app"></main>
+<div id="msg" role="status"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+const $=s=>document.querySelector(s),uid=()=>Math.random().toString(36).slice(2,9),copy=o=>JSON.parse(JSON.stringify(o));
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const items=l=>String(l.items||'').split('\n').map(s=>s.trim()).filter(Boolean);
+const textOf=(l,v)=>l.mode=='fixed'?l.text??l.name:l.mode=='select'?(items(l).includes(v)?v:items(l)[0]??''):v??l.text??l.name;
+function textOpts(l){const m=l.mode||'input',s=m=='select';return`<div class="row"><label>類型 <select onchange="setL('mode',this.value)">${[['input','可輸入'],['select','下拉式選單'],['fixed','不可編輯']].map(([k,n])=>`<option value="${k}" ${m==k?'selected':''}>${n}</option>`).join('')}</select></label></div><label>${s?'選單選項（一行一個）':m=='fixed'?'固定文字':'預設文字'}<textarea rows="3" style="width:100%" onchange="setL('${s?'items':'text'}',this.value)">${esc(s?l.items:l.text??l.name)}</textarea></label>`}
+const FONTS=[['"Noto Sans TC"','思源黑體'],['"Noto Serif TC"','思源宋體'],['"LXGW WenKai TC"','霞鶩文楷'],['"Chocolate Classical Sans"','朱古力黑體'],['"Cactus Classical Serif"','仙人掌明體'],['DFKai-SB,BiauKai','標楷體（需系統安裝）']];
+const BLENDS=[['source-over','一般'],['lighter','相加'],['overlay','覆蓋'],['multiply','色彩增值'],['screen','濾色'],['soft-light','柔光'],['hard-light','實光'],['darken','變暗'],['lighten','變亮'],['color-dodge','加亮顏色'],['difference','差異']];
+const opts=(list,cur)=>list.map(([v,n])=>`<option value="${esc(v)}" ${cur==v?'selected':''}>${n}</option>`).join('');
+const fx=(g,o)=>{g.globalAlpha=o.alpha??1;g.globalCompositeOperation=o.blend||'source-over'};
+const fxOpts=(o,p)=>`<div class="row"><label>不透明度 % <input type="number" min="0" max="100" value="${Math.round((o.alpha??1)*100)}" onchange="${p}.alpha=Math.min(100,Math.max(0,+this.value))/100;draw()"></label><label>重疊方式 <select onchange="${p}.blend=this.value;draw()">${opts(BLENDS,o.blend||'source-over')}</select></label></div>`;
+async function setBg(input){const src=await readImg(input.files[0]),l=L();l.bg={x:0,y:0,w:l.w,h:l.h,...l.bg,src,on:true};ui()}
+function textStyle(l){const b=l.bg;return`<div class="row"><label>字體 <select onchange="L().font=this.value;draw()">${opts([['','跟隨全卡'],...FONTS],l.font||'')}</select></label></div><div class="row">底圖 ${file('上傳底圖','setBg(this)','image/*')}${b?`<label><input type="checkbox" ${b.on?'checked':''} onchange="L().bg.on=this.checked;draw()">顯示</label><button onclick="delete L().bg;ui()">移除</button>`:''}</div>${b?`<div class="row">${[['x','相對 X'],['y','相對 Y'],['w','寬'],['h','高']].map(([k,n])=>num(n,b[k],`L().bg.${k}=+this.value;draw()`,.5)).join('')}</div>${fxOpts(b,'L().bg')}`:''}`}
+const layer=(type,name,x,y,w,h)=>({id:uid(),type,name,x,y,w,h,options:[],size:10,color:'#111111',align:'left'});
+const ELEMENTS=[
+ ['火','#d9402b','<path d="M50 12C56 32 78 40 76 62a26 26 0 01-52 0c0-13 8-20 14-28 1 10 5 13 9 14-5-13-3-24 3-36z"/>'],
+ ['水','#1f73c9','<path d="M50 12C62 34 76 48 76 62a26 26 0 01-52 0c0-14 14-28 26-50z"/>'],
+ ['風','#2f9e6b','<path d="M18 38h42a11 11 0 10-11-11M18 52h56a11 11 0 11-11 11M18 66h24a9 9 0 11-9 9" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/>'],
+ ['土','#8a5a2b','<path d="M12 76L40 30l13 20 9-12 26 38z"/>'],
+ ['光','#d69a00','<circle cx="50" cy="50" r="15"/><path d="M50 14v14M50 72v14M14 50h14M72 50h14M25 25l10 10M65 65l10 10M75 25L65 35M35 65L25 75" stroke="#fff" stroke-width="7" stroke-linecap="round"/>'],
+ ['暗','#57318c','<path d="M62 18a34 34 0 1020 50 28 28 0 01-20-50z"/>']
+].map(([label,c,p])=>({label,src:'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 100 100"><circle cx="50" cy="50" r="48" fill="${c}"/><g fill="#fff">${p}</g></svg>`)}));
+function sample(){
+ const T=(n,x,y,w,h,size,align='left')=>Object.assign(layer('text',n,x,y,w,h),{size,align});
+ return{format:'template',id:uid(),name:'範例角色卡',w:63,h:88,layers:[layer('art','卡圖',4,13,55,40),layer('choice','卡框',0,0,63,88),
+  T('卡名',4,4,45,7,12),Object.assign(layer('choice','屬性',50,2.5,9,9),{options:copy(ELEMENTS)}),
+  T('種族',4,55,55,5,9),T('效果',4,61,55,15,8),...['攻擊力','防禦力'].flatMap((n,i)=>[Object.assign(T(n+'標籤',4+i*28,77.5,11,5,10),{mode:'fixed',text:n}),Object.assign(T(n,15+i*28,77.5,16,5,10),{text:''})]),
+  Object.assign(T('繪師標籤',4,83.5,7,3.5,6),{mode:'fixed',text:'繪師'}),Object.assign(T('繪師',11,83.5,22,3.5,6),{text:''}),T('卡片編號',34,83.5,25,3.5,6),
+  Object.assign(layer('choice','外框',0,0,63,88),{pass:true,options:[{label:'黑色',src:'data:image/svg+xml;charset=utf-8,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="630" height="880" viewBox="0 0 630 880" preserveAspectRatio="none"><path fill="#111" fill-rule="evenodd" d="M0 0H630V880H0zM10 10V870H620V10z"/></svg>')}]})]};
+}
+function addSample(){const t=sample();proj.templates.push(t);pick(t.id)}
+let tpl=sample();
+try{tpl=JSON.parse(localStorage.tpl)||tpl}catch(e){}
+tpl.id||=Math.random().toString(36).slice(2,9);
+let proj={format:'templateProject',name:'我的模板專案',templates:[tpl]};
+try{proj=JSON.parse(localStorage.proj)||proj}catch(e){}
+// 範例模板更新時，替已有存檔的瀏覽器自動加入一次，並排在第一個
+try{if(localStorage.sampleVer!='2'){if(localStorage.proj||localStorage.tpl)proj.templates.unshift(sample());localStorage.sampleVer='2'}}catch(e){}
+tpl=proj.templates[0];
+let tab=0,sel=null,cur=null,live,lib=[],q='';
+let deck={counts:{},ban:{},maxDeck:60,maxCopy:3,back:'',backColor:'#1d3b5c',pw:210,ph:297,bleed:3,margin:8,flip:'long',ox:0,oy:0};
+const say=t=>{$('#msg').textContent=t;clearTimeout(say.t);say.t=setTimeout(()=>$('#msg').textContent='',4000)};
+const dl=window.claude?.use?claude.use('downloads'):Promise.resolve(null);
+async function save(filename,data){
+ try{const d=await dl;if(d)await d.save({filename,data});else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data]));a.download=filename;a.click()}}
+ catch(e){say('未儲存：'+(e.message||e.code))}
+}
+const saveJSON=(n,o)=>save(n.replace(/[\\/:*?"<>|]/g,'_')+'.json',JSON.stringify(o));
+const imgs=new Map();
+function load(src){if(!imgs.has(src))imgs.set(src,new Promise(r=>{const i=new Image;i.onload=()=>r(i);i.onerror=()=>r(null);i.src=src}));return imgs.get(src)}
+async function readImg(f){
+ const u=URL.createObjectURL(f),i=await load(u),k=Math.min(1,1600/Math.max(i.width,i.height)),c=document.createElement('canvas');
+ c.width=i.width*k;c.height=i.height*k;c.getContext('2d').drawImage(i,0,0,c.width,c.height);
+ return c.toDataURL(f.type=='image/jpeg'?'image/jpeg':'image/png',.92);
+}
+// 所有預覽、圖片匯出與列印共用此繪圖函式
+async function render(card,dpi=300){
+ const t=card.template,k=dpi/25.4,c=document.createElement('canvas'),g=c.getContext('2d');
+ c.width=Math.round(t.w*k);c.height=Math.round(t.h*k);g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
+ for(const l of t.layers){
+  const x=l.x*k,y=l.y*k,w=l.w*k,h=l.h*k,v=card.values[l.id];g.save();
+  if(l.type=='text'){
+   const s=l.size*25.4/72*k,b=l.bg,bi=b?.on&&await load(b.src);
+   if(bi){fx(g,b);g.drawImage(bi,x+b.x*k,y+b.y*k,b.w*k,b.h*k);fx(g,{})}
+   const spec=`${s}px ${l.font||t.font||FONTS[0][0]}`;try{await document.fonts.load(spec,String(textOf(l,v)))}catch(e){}
+   g.font=spec+',sans-serif';g.fillStyle=l.color;g.textBaseline='top';g.textAlign=l.align;
+   const tx=l.align=='center'?x+w/2:l.align=='right'?x+w:x,lines=[];
+   for(const p of String(textOf(l,v)).split('\n')){let s2='';for(const ch of p){if(s2&&g.measureText(s2+ch).width>w){lines.push(s2);s2=''}s2+=ch}lines.push(s2)}
+   lines.forEach((s2,i)=>{if((i+1)*s*1.3<=h+s*.3)g.fillText(s2,tx,y+i*s*1.3)});
+  }else{
+   fx(g,l);
+   const art=l.type=='art',o=art?null:l.options.find(o=>o.label==v)||(v===undefined&&l.options[0]),src=art?v?.src:o&&o.src,i=src&&await load(src);
+   if(i&&art){g.beginPath();g.rect(x,y,w,h);g.clip();const z=Math.max(w/i.width,h/i.height)*(v.z||1),iw=i.width*z,ih=i.height*z;g.drawImage(i,x+(w-iw)*(v.dx??.5)+(v.ox||0)*w,y+(h-ih)*(v.dy??.5)+(v.oy||0)*h,iw,ih)}
+   else if(i)g.drawImage(i,x,y,w,h);
+   else if(art){g.fillStyle='#cfd8d3';g.fillRect(x,y,w,h)}
+  }
+  g.restore();
+ }
+ return c;
+}
+let seq=0;
+async function draw(){
+ const v=$('#view');if(!v)return;
+ if(tab==0)try{localStorage.proj=JSON.stringify(proj)}catch(e){say('瀏覽器暫存空間不足，請匯出模板專案保存')}
+ const n=++seq,c=await render(tab==0?{template:tpl,values:{}}:cur,150);if(n!=seq)return;
+ v.width=c.width;v.height=c.height;const g=v.getContext('2d');g.drawImage(c,0,0);
+ const l=tab==0&&tpl.layers.find(l=>l.id==sel),k=150/25.4;
+ if(l){g.strokeStyle='#e0218a';g.lineWidth=3;g.setLineDash([9,6]);g.strokeRect(l.x*k,l.y*k,l.w*k,l.h*k);g.fillStyle='#e0218a';for(const X of[l.x,l.x+l.w])for(const Y of[l.y,l.y+l.h])g.fillRect(X*k-8,Y*k-8,16,16)}
+}
+const num=(label,v,fn,step=1)=>`<label>${label} <input type="number" step="${step}" value="${v}" onchange="${fn}"></label>`;
+const file=(label,fn,acc,extra='')=>`<label class="file">${label}<input type="file" accept="${acc}" ${extra} onchange="${fn}"></label>`;
+const L=()=>tpl.layers.find(l=>l.id==sel);
+function setT(k,v){tpl[k]=v;draw()}
+function setL(k,v){L()[k]=v;ui()}
+function add(type){const l=layer(type,{art:'卡圖',choice:'元件',text:'文字'}[type],5,5,type=='choice'?20:50,type=='text'?10:20);tpl.layers.push(l);sel=l.id;ui()}
+function move(d){const a=tpl.layers,i=a.indexOf(L()),j=i+d;if(j>=0&&j<a.length)[a[i],a[j]]=[a[j],a[i]];ui()}
+function delL(){tpl.layers=tpl.layers.filter(l=>l.id!=sel);ui()}
+async function addOpt(input){for(const f of input.files)L().options.push({label:f.name.replace(/\.\w+$/,''),src:await readImg(f)});ui()}
+async function loadTpl(input){try{const t=JSON.parse(await input.files[0].text());
+ if(t.format=='templateProject'&&t.templates?.length){proj=t;tpl=proj.templates[0]}
+ else if(t.format=='template'){t.id||=uid();const i=proj.templates.findIndex(x=>x.id==t.id);if(i<0)proj.templates.push(t);else proj.templates[i]=t;tpl=t}
+ else throw 0;
+ sel=null;if(tab==1)newCard();else ui();say('已載入')}catch(e){say('這不是模板或模板專案檔')}}
+function pick(id){tpl=proj.templates.find(t=>t.id==id);sel=null;ui()}
+function addTpl(dup){const t=dup?copy(tpl):{format:'template',w:63,h:88,layers:[]};t.id=uid();t.name=dup?tpl.name+' 複本':'新模板';proj.templates.push(t);pick(t.id)}
+function delTpl(){if(proj.templates.length<2)return say('專案至少要保留一個模板');proj.templates=proj.templates.filter(t=>t!=tpl);pick(proj.templates[0].id)}
+function useTpl(id){
+ if(!id)return;const old=cur.template;tpl=proj.templates.find(t=>t.id==id);sel=null;const values={...cur.values};
+ for(const l of tpl.layers){const o=old.layers.find(o=>o.name==l.name&&o.type==l.type);if(o&&cur.values[o.id]!==undefined)values[l.id]=cur.values[o.id]}
+ cur.template=copy(tpl);cur.values=values;ui();
+}
+const tplOptions=id=>proj.templates.map(t=>`<option value="${esc(t.id)}" ${t.id==id?'selected':''}>${esc(t.name)}</option>`).join('');
+function newCard(){cur={format:'card',id:uid(),name:'新卡片',template:copy(tpl),values:{}};live=cur.id;ui()}
+function setV(id,v){cur.values[id]=v;draw()}
+async function setArt(id,input){cur.values[id]={src:await readImg(input.files[0]),z:1,dx:.5,dy:.5};ui()}
+function toLib(){const i=lib.findIndex(c=>c.id==cur.id);if(i<0)lib.push(copy(cur));else lib[i]=copy(cur);say('已存入卡庫')}
+async function png(){(await render(cur)).toBlob(b=>save(cur.name+'.png',b))}
+async function folder(input){
+ let n=0;for(const f of input.files){if(!f.name.endsWith('.json'))continue;try{const c=JSON.parse(await f.text());if(c.format!='card')continue;c.path=f.webkitRelativePath;const i=lib.findIndex(x=>x.id==c.id);if(i<0)lib.push(c);else lib[i]=c;n++}catch(e){}}
+ ui();say(`載入 ${n} 張卡片`);
+}
+const hay=c=>[c.name,c.path,c.template.name,...c.template.layers.filter(l=>l.type!='art').map(l=>l.type=='text'?textOf(l,c.values[l.id]):c.values[l.id]??l.options[0]?.label)].join(' ').toLowerCase();
+const limit=c=>Math.min(deck.maxCopy,deck.ban[c.id]?.max??deck.maxCopy);
+const total=()=>lib.reduce((s,c)=>s+(deck.counts[c.id]||0),0);
+function count(id,d){const c=lib.find(c=>c.id==id),n=(deck.counts[id]||0)+d;if(d>0&&n>limit(c))return say('超過此卡的數量上限');if(d>0&&total()>=deck.maxDeck)return say('卡組已滿');deck.counts[id]=Math.max(0,n);ui()}
+function setBan(id,v){if(v==='')delete deck.ban[id];else deck.ban[id]={name:lib.find(c=>c.id==id).name,max:Math.max(0,+v)};ui()}
+async function loadBan(input){try{const j=JSON.parse(await input.files[0].text());deck.ban={};for(const e of j.limits){const hit=lib.filter(c=>c.id==e.id||c.name==e.name);for(const c of hit)deck.ban[c.id]={name:c.name,max:+e.max};if(!hit.length)deck.ban[e.id]={name:e.name,max:+e.max}}ui();say('已套用禁限卡表')}catch(e){say('禁限卡表格式錯誤')}}
+const saveBan=()=>saveJSON('禁限卡表',{format:'banlist',limits:Object.entries(deck.ban).map(([id,b])=>({id,...b}))});
+async function loadDeck(input){try{const j=JSON.parse(await input.files[0].text());if(j.format!='deck')throw 0;Object.assign(deck,j.deck);ui();say('已載入卡組（卡片需在卡庫中）')}catch(e){say('這不是卡組檔')}}
+function setD(k,v){deck[k]=v;ui()}
+function bleed(c,b){
+ const W=c.width,H=c.height,o=document.createElement('canvas');o.width=W+2*b;o.height=H+2*b;const g=o.getContext('2d');
+ for(const[sx,sw,dx,dw]of[[0,1,0,b],[0,W,b,W],[W-1,1,W+b,b]])for(const[sy,sh,dy,dh]of[[0,1,0,b],[0,H,b,H],[H-1,1,H+b,b]])if(dw&&dh)g.drawImage(c,sx,sy,sw,sh,dx,dy,dw,dh);
+ return o;
+}
+async function pdf(){
+ const list=lib.flatMap(c=>Array(deck.counts[c.id]||0).fill(c));
+ if(!list.length)return say('卡組是空的');
+ if(total()>deck.maxDeck||list.some(c=>deck.counts[c.id]>limit(c)))return say('卡組違反數量限制，請先調整');
+ if(!window.jspdf)return say('PDF 元件載入失敗，請重新整理');
+ const{pw,ph,bleed:b,margin:m}=deck,o=pw>ph?'l':'p',doc=new jspdf.jsPDF({unit:'mm',format:[pw,ph],orientation:o}),dpm=300/25.4;
+ const groups={};for(const c of list)(groups[c.template.w+'x'+c.template.h]??=[]).push(c);
+ let first=true;const done={};say('產生 PDF 中…');
+ for(const g of Object.values(groups)){
+  const{w,h}=g[0].template,cw=w+2*b,ch=h+2*b,nx=Math.floor((pw-2*m)/cw),ny=Math.floor((ph-2*m)/ch);
+  if(nx<1||ny<1)return say('紙張太小，放不下卡片');
+  const back=document.createElement('canvas');back.width=Math.round(w*dpm);back.height=Math.round(h*dpm);const bg=back.getContext('2d');bg.fillStyle=deck.backColor;bg.fillRect(0,0,back.width,back.height);
+  const bi=deck.back&&await load(deck.back);if(bi){const z=Math.max(back.width/bi.width,back.height/bi.height);bg.drawImage(bi,(back.width-bi.width*z)/2,(back.height-bi.height*z)/2,bi.width*z,bi.height*z)}
+  const backURL=bleed(back,Math.round(b*dpm)).toDataURL('image/jpeg',.95),x0=(pw-nx*cw)/2,y0=(ph-ny*ch)/2;
+  for(let p=0;p<g.length;p+=nx*ny){
+   for(const isBack of[false,true]){
+    if(!first)doc.addPage([pw,ph],o);first=false;
+    for(const[i,c]of g.slice(p,p+nx*ny).entries()){
+     let x=x0+i%nx*cw,y=y0+Math.floor(i/nx)*ch,rot=false;
+     if(isBack){if(deck.flip=='long'?o=='p':o=='l')x=pw-x-cw;else{y=ph-y-ch;rot=true}x+=deck.ox;y+=deck.oy}
+     let url=backURL;
+     if(!isBack)url=done[c.id]??=bleed(await render(c),Math.round(b*dpm)).toDataURL('image/jpeg',.95);
+     // jsPDF 旋轉 180° 以左下角為軸，需平移補正
+     if(rot)doc.addImage(url,'JPEG',x+cw,y-ch,cw,ch,undefined,undefined,180);else doc.addImage(url,'JPEG',x,y,cw,ch);
+     if(!isBack){doc.setLineWidth(.1);for(const X of[x+b,x+b+w]){doc.line(X,y0-5,X,y0-1);doc.line(X,y0+ny*ch+1,X,y0+ny*ch+5)}for(const Y of[y+b,y+b+h]){doc.line(x0-5,Y,x0-1,Y);doc.line(x0+nx*cw+1,Y,x0+nx*cw+5,Y)}}
+    }
+   }
+  }
+ }
+ await save('卡組列印.pdf',doc.output('blob'));
+}
+function ui(){
+ $('#nav').innerHTML=['模板設計','製作卡片','卡庫檢索','卡組編輯'].map((n,i)=>`<button class="${i==tab?'on':''}" onclick="go(${i})">${n}</button>`).join('');
+ let h='';
+ if(tab==0){const l=L();
+  h=`<div class="row"><label>專案名稱 <input value="${esc(proj.name)}" onchange="proj.name=this.value;draw()"></label><button onclick="saveJSON(proj.name+'.project',proj)">匯出模板專案</button>${file('載入專案或模板','loadTpl(this)','.json')}</div>
+  <div class="row"><select aria-label="編輯中的模板" onchange="pick(this.value)">${tplOptions(tpl.id)}</select><button onclick="addTpl()">新增模板</button><button onclick="addTpl(true)">複製模板</button><button onclick="addSample()">加入範例模板</button><button onclick="delTpl()">刪除模板</button></div>
+  <div class="row"><input aria-label="模板名稱" value="${esc(tpl.name)}" onchange="tpl.name=this.value;ui()">${num('寬 mm',tpl.w,"setT('w',+this.value||63)")}${num('高 mm',tpl.h,"setT('h',+this.value||88)")}<button onclick="saveJSON(tpl.name+'.tpl',tpl)">匯出此模板</button><label>全卡字體 <select onchange="tpl.font=this.value;draw()">${opts(FONTS,tpl.font||FONTS[0][0])}</select></label></div>
+  <div class="cols"><div><canvas id="view" style="width:340px"></canvas><div>拖曳移動，拉邊框或四角縮放，右鍵開啟快捷選單</div></div><div class="box"><div class="row"><button onclick="add('art')">＋卡圖區</button><button onclick="add('choice')">＋圖片元件</button><button onclick="add('text')">＋文字方塊</button></div>
+  圖層（上方為最前）${[...tpl.layers].reverse().map(a=>`<div><button class="${a.id==sel?'on':''}" onclick="sel='${a.id}';ui()">${esc(a.name)}</button></div>`).join('')}
+  ${l?`<hr><div class="row"><input aria-label="元件名稱" value="${esc(l.name)}" onchange="setL('name',this.value)"><button onclick="move(1)">上移</button><button onclick="move(-1)">下移</button><button onclick="delL()">刪除</button><button onclick="const r=this.getBoundingClientRect();menu(r.left,r.bottom)">快捷對齊</button></div><div class="row">${['x','y','w','h'].map(k=>num({x:'X',y:'Y',w:'寬',h:'高'}[k],l[k],`setL('${k}',+this.value)`,.5)).join('')}</div>`:''}
+  ${l?.type=='text'?`<div class="row">${num('字級 pt',l.size,"setL('size',+this.value)")}<input type="color" value="${l.color}" onchange="setL('color',this.value)"><select onchange="setL('align',this.value)">${[['left','靠左'],['center','置中'],['right','靠右']].map(([v,n])=>`<option value="${v}" ${l.align==v?'selected':''}>${n}</option>`).join('')}</select></div>`:''}
+  ${l?.type=='text'?textOpts(l)+textStyle(l):l?fxOpts(l,'L()'):''}
+  ${l?.type=='choice'?`${file('加入選項圖片（可多選）','addOpt(this)','image/*','multiple')}${l.options.map((o,i)=>`<div class="row"><img src="${esc(o.src)}" height="32" alt=""><input value="${esc(o.label)}" onchange="L().options[${i}].label=this.value;ui()"><button onclick="L().options.splice(${i},1);ui()">移除</button></div>`).join('')}`:''}</div></div>`;
+ }else if(tab==1){
+  h=`<div class="row"><label>選擇模板 <select onchange="useTpl(this.value)">${proj.templates.some(t=>t.id==cur.template.id)?'':'<option value="" selected>卡片內建模板</option>'}${tplOptions(cur.template.id)}</select></label><button onclick="newCard()">開新卡片</button>${file('載入專案或模板','loadTpl(this)','.json')}${file('開啟卡片專案','openCard(this)','.json')}</div><div class="cols"><canvas id="view" style="width:340px"></canvas><div class="box"><label>卡片名稱 <input value="${esc(cur.name)}" onchange="cur.name=this.value"></label>
+  ${cur.template.layers.filter(l=>l.mode!='fixed').map(l=>{const v=cur.values[l.id],id=l.id;return`<div class="row"><b>${esc(l.name)}</b>${l.mode=='select'?`<select onchange="setV('${id}',this.value)">${items(l).map(o=>`<option ${o==v?'selected':''}>${esc(o)}</option>`).join('')}</select>`:l.type=='text'?`<textarea rows="2" style="width:100%" oninput="setV('${id}',this.value)">${esc(v)}</textarea>`:l.type=='choice'?`<select onchange="setV('${id}',this.value)">${[...l.options,{label:'（無）'}].map(o=>`<option ${o.label==v?'selected':''}>${esc(o.label)}</option>`).join('')}</select>`:file('選擇圖片',`setArt('${id}',this)`,'image/*')+(v?[['z','縮放',.2,5],['ox','左右',-2,2],['oy','上下',-2,2]].map(([k,n,a,b])=>`<label>${n}<input type="range" data-a="${id}" data-k="${k}" min="${a}" max="${b}" step=".01" value="${v[k]??0}" oninput="cur.values['${id}'].${k}=+this.value;draw()"></label>`).join('')+`<button onclick="resetArt('${id}')">重設</button><div>在卡面上拖曳圖片可移動，滾輪或雙指開合可縮放</div>`:'')}</div>`}).join('')}
+  <div class="row"><button class="on" onclick="toLib()">存入卡庫</button><button onclick="saveJSON(cur.name+'.card',cur)">匯出專案檔</button><button onclick="png()">匯出 PNG</button></div></div></div>`;
+ }else{
+  const d=tab==3;
+  h=`<div class="row">${file('上傳卡片資料夾','folder(this)','','webkitdirectory multiple')}<input placeholder="搜尋名稱、文字、選項" value="${esc(q)}" oninput="q=this.value;filter()"></div>`;
+  if(d)h+=`<div class="box"><b>卡組 ${total()} / ${deck.maxDeck}</b><div class="row">${num('卡組上限',deck.maxDeck,"setD('maxDeck',+this.value)")}${num('同卡上限',deck.maxCopy,"setD('maxCopy',+this.value)")}<button onclick="saveJSON('卡組',{format:'deck',deck})">匯出卡組</button>${file('匯入卡組','loadDeck(this)','.json')}<button onclick="saveBan()">匯出禁限表</button>${file('匯入禁限表','loadBan(this)','.json')}</div>
+  <div class="row">卡背 ${file('上傳圖片',"readImg(this.files[0]).then(s=>setD('back',s))",'image/*')}<input type="color" aria-label="卡背底色" value="${deck.backColor}" onchange="setD('backColor',this.value)">${deck.back?`<img src="${esc(deck.back)}" height="48" alt="卡背"><button onclick="setD('back','')">移除</button>`:''}</div>
+  <div class="row"><select aria-label="常用紙張" onchange="[deck.pw,deck.ph]=this.value.split(',').map(Number);ui()"><option>常用紙張</option><option value="210,297">A4</option><option value="297,420">A3</option><option value="215.9,279.4">Letter</option></select>${[['pw','紙寬'],['ph','紙高'],['bleed','出血'],['margin','邊界'],['ox','卡背X微調'],['oy','卡背Y微調']].map(([k,n])=>num(n,deck[k],`setD('${k}',+this.value)`,.1)).join('')}<select aria-label="雙面翻頁" onchange="setD('flip',this.value)"><option value="long">長邊翻頁</option><option value="short" ${deck.flip=='short'?'selected':''}>短邊翻頁</option></select><button class="on" onclick="pdf()">輸出列印 PDF</button></div></div>`;
+  h+=lib.length?`<div class="grid">${lib.map((c,i)=>`<div data-i="${i}"><canvas></canvas><div>${esc(c.name)}</div>${d?`<div class="row"><button onclick="count('${c.id}',-1)">−</button>${deck.counts[c.id]||0}<button onclick="count('${c.id}',1)">＋</button><label>禁限 <input type="number" min="0" placeholder="無" value="${deck.ban[c.id]?.max??''}" onchange="setBan('${c.id}',this.value)"></label></div>`:`<button onclick="cur=copy(lib[${i}]);go(1)">編輯</button>`}</div>`).join('')}</div>`:'<p>卡庫是空的。上傳放有卡片專案檔的資料夾（含子資料夾），或到「製作卡片」存入卡庫。</p>';
+ }
+ $('#app').innerHTML=h;
+ if(tab<2){draw();if(tab==0)drag();else artDrag()}
+ else{filter();document.querySelectorAll('[data-i]').forEach(async e=>{const c=await render(lib[e.dataset.i],90),v=e.firstChild;v.width=c.width;v.height=c.height;v.getContext('2d').drawImage(c,0,0)})}
+}
+function filter(){document.querySelectorAll('[data-i]').forEach(e=>e.hidden=!hay(lib[e.dataset.i]).includes(q.toLowerCase()))}
+async function openCard(input){try{const c=JSON.parse(await input.files[0].text());if(c.format!='card')throw 0;cur=c;ui()}catch(e){say('這不是卡片專案檔')}}
+const M=document.createElement('div');
+M.style.cssText='position:fixed;display:none;grid-template-columns:1fr 1fr;gap:2px;padding:4px;background:var(--card);border:1px solid var(--ink);z-index:9';
+document.body.append(M);
+const shut=()=>M.style.display='none';
+document.addEventListener('pointerdown',e=>{if(!M.contains(e.target))shut()});
+document.addEventListener('keydown',e=>{if(e.key=='Escape')shut()});
+const ACTS=[
+ ['水平置中',l=>l.x=(tpl.w-l.w)/2],['垂直置中',l=>l.y=(tpl.h-l.h)/2],
+ ['靠左',l=>l.x=0],['靠右',l=>l.x=tpl.w-l.w],['靠上',l=>l.y=0],['靠下',l=>l.y=tpl.h-l.h],
+ ['寬度填滿',l=>{l.x=0;l.w=tpl.w}],['高度填滿',l=>{l.y=0;l.h=tpl.h}],
+ ['正中央',l=>{l.x=(tpl.w-l.w)/2;l.y=(tpl.h-l.h)/2}],['放大到整張卡片',l=>Object.assign(l,{x:0,y:0,w:tpl.w,h:tpl.h})],
+ ['移到最上層',l=>{tpl.layers.splice(tpl.layers.indexOf(l),1);tpl.layers.push(l)}],['移到最下層',l=>{tpl.layers.splice(tpl.layers.indexOf(l),1);tpl.layers.unshift(l)}]];
+function menu(x,y){
+ M.innerHTML=ACTS.map((a,i)=>`<button onclick="act(${i})">${a[0]}</button>`).join('');M.style.display='grid';
+ M.style.left=Math.max(4,Math.min(x,innerWidth-M.offsetWidth-4))+'px';M.style.top=Math.max(4,Math.min(y,innerHeight-M.offsetHeight-4))+'px';
+}
+function act(i){const l=L();if(l)ACTS[i][1](l);shut();ui()}
+function drag(){
+ const v=$('#view');let s;
+ const at=e=>{
+  const k=tpl.w/v.clientWidth,x=e.offsetX*k,y=e.offsetY*k,t=(e.pointerType=='touch'?16:8)*k;
+  const hit=l=>l&&x>=l.x-t&&x<=l.x+l.w+t&&y>=l.y-t&&y<=l.y+l.h+t;
+  const l=L()&&!L().pass&&hit(L())?L():[...tpl.layers].reverse().find(l=>!l.pass&&hit(l));if(!l)return{x,y};
+  const near=(p,a,b)=>{const da=Math.abs(p-a),db=Math.abs(p-b);return Math.min(da,db)>Math.min(t,(b-a)/3)?0:da<db?-1:1};
+  return{x,y,l,ex:near(x,l.x,l.x+l.w),ey:near(y,l.y,l.y+l.h)};
+ };
+ v.onpointerdown=e=>{if(e.button)return;const h=at(e);if(!h.l)return;sel=h.l.id;s={...h,o:{...h.l}};v.setPointerCapture(e.pointerId);draw()};
+ v.onpointermove=e=>{
+  const h=at(e);
+  if(!s){v.style.cursor=!h.l?'default':h.ex&&h.ey?(h.ex==h.ey?'nwse-resize':'nesw-resize'):h.ex?'ew-resize':h.ey?'ns-resize':'move';return}
+  const l=s.l,o=s.o,r=n=>Math.round(n*2)/2,dx=r(h.x-s.x),dy=r(h.y-s.y);
+  if(!s.ex&&!s.ey){l.x=o.x+dx;l.y=o.y+dy}
+  if(s.ex==1)l.w=Math.max(1,o.w+dx);
+  if(s.ex==-1){l.w=Math.max(1,o.w-dx);l.x=o.x+o.w-l.w}
+  if(s.ey==1)l.h=Math.max(1,o.h+dy);
+  if(s.ey==-1){l.h=Math.max(1,o.h-dy);l.y=o.y+o.h-l.h}
+  draw();
+ };
+ v.onpointerup=v.onpointercancel=()=>{if(s){s=null;ui()}};
+ v.oncontextmenu=e=>{e.preventDefault();const h=at(e);if(!h.l)return;sel=h.l.id;const{clientX:x,clientY:y}=e;ui();menu(x,y)};
+}
+function resetArt(id){Object.assign(cur.values[id],{z:1,dx:.5,dy:.5,ox:0,oy:0});ui()}
+function artDrag(){
+ const v=$('#view'),P=new Map;let a;
+ const find=e=>{const t=cur.template,k=t.w/v.clientWidth,x=e.offsetX*k,y=e.offsetY*k;return[...t.layers].reverse().find(l=>l.type=='art'&&cur.values[l.id]&&x>=l.x&&x<=l.x+l.w&&y>=l.y&&y<=l.y+l.h)};
+ const sync=()=>document.querySelectorAll('[data-k]').forEach(e=>e.value=cur.values[e.dataset.a][e.dataset.k]??0);
+ const zoom=(l,f)=>{const o=cur.values[l.id];o.z=Math.min(5,Math.max(.2,o.z*f));sync();draw()};
+ const dist=()=>{const[p,q]=[...P.values()];return Math.hypot(p.x-q.x,p.y-q.y)};
+ v.style.cursor='grab';
+ v.onpointerdown=e=>{if(!P.size)a=find(e);if(!a)return;v.setPointerCapture(e.pointerId);P.set(e.pointerId,{x:e.clientX,y:e.clientY})};
+ v.onpointermove=e=>{
+  const p=P.get(e.pointerId);if(!p)return;
+  const d=P.size>1&&dist(),dx=e.clientX-p.x,dy=e.clientY-p.y;p.x=e.clientX;p.y=e.clientY;
+  if(P.size>1){if(d)zoom(a,dist()/d);return}
+  const o=cur.values[a.id],k=cur.template.w/v.clientWidth;o.ox=(o.ox||0)+dx*k/a.w;o.oy=(o.oy||0)+dy*k/a.h;sync();draw();
+ };
+ v.onpointerup=v.onpointercancel=e=>P.delete(e.pointerId);
+ v.onwheel=e=>{const l=find(e);if(!l)return;e.preventDefault();zoom(l,e.deltaY<0?1.05:1/1.05)};
+}
+function go(i){tab=i;if(i==1){if(!cur)return newCard();const t=cur.id==live&&proj.templates.find(t=>t.id==cur.template.id);if(t)cur.template=copy(t)}ui()}
+ui();
+</script>
+</body>
+</html>
