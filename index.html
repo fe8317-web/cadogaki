@@ -45,7 +45,14 @@ const opts=(list,cur)=>list.map(([v,n])=>`<option value="${esc(v)}" ${cur==v?'se
 const fx=(g,o)=>{g.globalAlpha=o.alpha??1;g.globalCompositeOperation=o.blend||'source-over'};
 const fxOpts=(o,p)=>`<div class="row"><label>不透明度 % <input type="number" min="0" max="100" value="${Math.round((o.alpha??1)*100)}" onchange="${p}.alpha=Math.min(100,Math.max(0,+this.value))/100;draw()"></label><label>重疊方式 <select onchange="${p}.blend=this.value;draw()">${opts(BLENDS,o.blend||'source-over')}</select></label></div>`;
 async function setBg(input){const src=await readImg(input.files[0]),l=L();l.bg={x:0,y:0,w:l.w,h:l.h,...l.bg,src,on:true};ui()}
-function textStyle(l){const b=l.bg;return`<div class="row"><label>字體 <select onchange="L().font=this.value;draw()">${opts([['','跟隨全卡'],...FONTS],l.font||'')}</select></label></div><div class="row">底圖 ${file('上傳底圖','setBg(this)','image/*')}${b?`<label><input type="checkbox" ${b.on?'checked':''} onchange="L().bg.on=this.checked;draw()">顯示</label><button onclick="delete L().bg;ui()">移除</button>`:''}</div>${b?`<div class="row">${[['x','相對 X'],['y','相對 Y'],['w','寬'],['h','高']].map(([k,n])=>num(n,b[k],`L().bg.${k}=+this.value;draw()`,.5)).join('')}</div>${fxOpts(b,'L().bg')}`:''}`}
+function textStyle(l){const b=l.bg;return`<div class="row"><label>字體 <select onchange="L().font=this.value;draw()">${opts([['','跟隨全卡'],...fontList()],l.font||'')}</select></label>${file('上傳字型','addFont(this,1)','.ttf,.otf,.woff,.woff2')}<label><input type="checkbox" ${l.auto?'checked':''} onchange="L().auto=this.checked;draw()">依字數自動縮放（字級為上限）</label></div><div class="row">底圖 ${file('上傳底圖','setBg(this)','image/*')}${b?`<label><input type="checkbox" ${b.on?'checked':''} onchange="L().bg.on=this.checked;draw()">顯示</label><button onclick="delete L().bg;ui()">移除</button>`:''}</div>${b?`<div class="row">${[['x','相對 X'],['y','相對 Y'],['w','寬'],['h','高']].map(([k,n])=>num(n,b[k],`L().bg.${k}=+this.value;draw()`,.5)).join('')}</div>${fxOpts(b,'L().bg')}`:''}`}
+const faces=new Map();
+function useFonts(t){return Promise.all((t.fonts||[]).map(f=>{if(!faces.has(f.id))faces.set(f.id,(async()=>{const bytes=Uint8Array.from(atob(f.src.split(',')[1]),c=>c.charCodeAt(0));document.fonts.add(await new FontFace(f.id,bytes).load())})().catch(()=>say('字型無法載入：'+f.name)));return faces.get(f.id)}))}
+function fontList(){return[...FONTS,...(tpl.fonts||[]).map(f=>[f.id,esc(f.name)])]}
+async function addFont(input,forLayer){
+ const f=input.files[0],src=await new Promise(r=>{const a=new FileReader;a.onload=()=>r(a.result);a.readAsDataURL(f)}),id='font_'+uid();
+ (tpl.fonts||=[]).push({id,name:f.name.replace(/\.\w+$/,''),src});if(forLayer)L().font=id;else tpl.font=id;ui();
+}
 const layer=(type,name,x,y,w,h)=>({id:uid(),type,name,x,y,w,h,options:[],size:10,color:'#111111',align:'left'});
 const ELEMENTS=[
  ['火','#d9402b','<path d="M50 12C56 32 78 40 76 62a26 26 0 01-52 0c0-13 8-20 14-28 1 10 5 13 9 14-5-13-3-24 3-36z"/>'],
@@ -91,16 +98,20 @@ async function readImg(f){
 // 所有預覽、圖片匯出與列印共用此繪圖函式
 async function render(card,dpi=300){
  const t=card.template,k=dpi/25.4,c=document.createElement('canvas'),g=c.getContext('2d');
+ await useFonts(t);
  c.width=Math.round(t.w*k);c.height=Math.round(t.h*k);g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
  for(const l of t.layers){
   const x=l.x*k,y=l.y*k,w=l.w*k,h=l.h*k,v=card.values[l.id];g.save();
   if(l.type=='text'){
-   const s=l.size*25.4/72*k,b=l.bg,bi=b?.on&&await load(b.src);
+   let s=l.size*25.4/72*k;const b=l.bg,bi=b?.on&&await load(b.src);
    if(bi){fx(g,b);g.drawImage(bi,x+b.x*k,y+b.y*k,b.w*k,b.h*k);fx(g,{})}
    const spec=`${s}px ${l.font||t.font||FONTS[0][0]}`;try{await document.fonts.load(spec,String(textOf(l,v)))}catch(e){}
    g.font=spec+',sans-serif';g.fillStyle=l.color;g.textBaseline='top';g.textAlign=l.align;
-   const tx=l.align=='center'?x+w/2:l.align=='right'?x+w:x,lines=[];
-   for(const p of String(textOf(l,v)).split('\n')){let s2='';for(const ch of p){if(s2&&g.measureText(s2+ch).width>w){lines.push(s2);s2=''}s2+=ch}lines.push(s2)}
+   const tx=l.align=='center'?x+w/2:l.align=='right'?x+w:x;let lines;
+   const wrap=()=>{g.font=`${s}px ${l.font||t.font||FONTS[0][0]},sans-serif`;lines=[];for(const p of String(textOf(l,v)).split('\n')){let s2='';for(const ch of p){if(s2&&g.measureText(s2+ch).width>w){lines.push(s2);s2=''}s2+=ch}lines.push(s2)}};
+   wrap();
+   // 自動縮放：從設定字級往下縮，直到放得下（最小 3pt）
+   while(l.auto&&s>3*25.4/72*k&&(lines.length*s*1.3>h+s*.3||lines.some(x=>g.measureText(x).width>w))){s*=.95;wrap()}
    lines.forEach((s2,i)=>{if((i+1)*s*1.3<=h+s*.3)g.fillText(s2,tx,y+i*s*1.3)});
   }else{
    fx(g,l);
@@ -205,7 +216,7 @@ function ui(){
  if(tab==0){const l=L();
   h=`<div class="row"><label>專案名稱 <input value="${esc(proj.name)}" onchange="proj.name=this.value;draw()"></label><button onclick="saveJSON(proj.name+'.project',proj)">匯出模板專案</button>${file('載入專案或模板','loadTpl(this)','.json')}</div>
   <div class="row"><select aria-label="編輯中的模板" onchange="pick(this.value)">${tplOptions(tpl.id)}</select><button onclick="addTpl()">新增模板</button><button onclick="addTpl(true)">複製模板</button><button onclick="addSample()">加入範例模板</button><button onclick="delTpl()">刪除模板</button></div>
-  <div class="row"><input aria-label="模板名稱" value="${esc(tpl.name)}" onchange="tpl.name=this.value;ui()">${num('寬 mm',tpl.w,"setT('w',+this.value||63)")}${num('高 mm',tpl.h,"setT('h',+this.value||88)")}<button onclick="saveJSON(tpl.name+'.tpl',tpl)">匯出此模板</button><label>全卡字體 <select onchange="tpl.font=this.value;draw()">${opts(FONTS,tpl.font||FONTS[0][0])}</select></label></div>
+  <div class="row"><input aria-label="模板名稱" value="${esc(tpl.name)}" onchange="tpl.name=this.value;ui()">${num('寬 mm',tpl.w,"setT('w',+this.value||63)")}${num('高 mm',tpl.h,"setT('h',+this.value||88)")}<button onclick="saveJSON(tpl.name+'.tpl',tpl)">匯出此模板</button><label>全卡字體 <select onchange="tpl.font=this.value;draw()">${opts(fontList(),tpl.font||FONTS[0][0])}</select></label>${file('上傳字型','addFont(this)','.ttf,.otf,.woff,.woff2')}</div>
   <div class="cols"><div><canvas id="view" style="width:340px"></canvas><div>拖曳移動，拉邊框或四角縮放，右鍵開啟快捷選單</div></div><div class="box"><div class="row"><button onclick="add('art')">＋卡圖區</button><button onclick="add('choice')">＋圖片元件</button><button onclick="add('text')">＋文字方塊</button></div>
   圖層（上方為最前）${[...tpl.layers].reverse().map(a=>`<div><button class="${a.id==sel?'on':''}" onclick="sel='${a.id}';ui()">${esc(a.name)}</button></div>`).join('')}
   ${l?`<hr><div class="row"><input aria-label="元件名稱" value="${esc(l.name)}" onchange="setL('name',this.value)"><button onclick="move(1)">上移</button><button onclick="move(-1)">下移</button><button onclick="delL()">刪除</button><button onclick="const r=this.getBoundingClientRect();menu(r.left,r.bottom)">快捷對齊</button></div><div class="row">${['x','y','w','h'].map(k=>num({x:'X',y:'Y',w:'寬',h:'高'}[k],l[k],`setL('${k}',+this.value)`,.5)).join('')}</div>`:''}
